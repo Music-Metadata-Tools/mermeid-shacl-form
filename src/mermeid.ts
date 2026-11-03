@@ -450,6 +450,28 @@ export class MermeidTheme extends Theme {
                 syncContent()
             }
         })
+
+        const insertPlainText = (text: string) => {
+            const escaped = text
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/\r\n?/g, '\n')
+                .replace(/\n/g, '<br>')
+            document.execCommand('insertHTML', false, escaped)
+            syncContent()
+            updateButtonStates()
+        }
+
+        editableDiv.addEventListener('paste', (e) => {
+            e.preventDefault()
+            insertPlainText(e.clipboardData?.getData('text/plain') ?? '')
+        })
+
+        editableDiv.addEventListener('drop', (e) => {
+            e.preventDefault()
+            insertPlainText(e.dataTransfer?.getData('text/plain') ?? '')
+        })
         
         editor.appendChild(editableDiv)
         
