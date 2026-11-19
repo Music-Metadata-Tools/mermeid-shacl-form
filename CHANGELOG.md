@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Validate free-form language tags against BCP 47 syntax in editing and query
+  modes, while continuing to allow unassigned codes and private-use tags
+  ([#79](https://github.com/ULB-Darmstadt/shacl-form/issues/79)).
+- Remove language tag input length limits so longer tags such as `zh-Hant-TW`
+  can be entered in full.
+
 ## [4.0.1] - 2026-11-12
 
 ### Fixed

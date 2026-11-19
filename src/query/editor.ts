@@ -7,6 +7,7 @@ import { ShaclPropertyTemplate } from '../property-template.js'
 import { createInputListEntries, findInstancesOf } from '../util.js'
 import { InputListEntry } from '../theme.js'
 import { QueryTextInput } from './text-input.js'
+import { validateLanguageTagInput } from '../language-tag.js'
 
 type Choice = { term: Term; label: string; count?: number }
 
@@ -153,9 +154,9 @@ export function createQueryEditor(field: QueryField, template: ShaclPropertyTemp
                     language.appendChild(option)
                 }
             } else {
-                language.maxLength = 35
                 language.placeholder = 'lang?'
                 language.value = template.config.languages.find(candidate => candidate.length > 0) ?? ''
+                language.addEventListener('input', () => validateLanguageTagInput(language))
             }
             row.appendChild(language)
         }
@@ -202,8 +203,14 @@ export function createQueryEditor(field: QueryField, template: ShaclPropertyTemp
         const operator = isString(template) && !template.class && !template.nodeKind?.value.endsWith('#IRI') ? 'contains' as const : 'equals' as const
         return Array.from(controls.querySelectorAll<HTMLElement>('.query-value-row')).flatMap(row => {
             const input = row.querySelector<RokitInput>('.query-value')
-            const language = row.querySelector<HTMLSelectElement | HTMLInputElement>('.query-language')?.value
-            const value = valueToTerm(input?.value, template, language)
+            const language = row.querySelector<HTMLSelectElement | HTMLInputElement>('.query-language')
+            if (language instanceof HTMLInputElement) {
+                validateLanguageTagInput(language)
+                if (!language.validity.valid) {
+                    return []
+                }
+            }
+            const value = valueToTerm(input?.value, template, language?.value)
             return value ? [{ field, operator, value }] : []
         })
     }

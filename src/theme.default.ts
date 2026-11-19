@@ -6,6 +6,7 @@ import { BlankNode, DataFactory, Literal, NamedNode } from 'n3'
 import { RokitButton, RokitInput, RokitSelect, RokitTextArea } from '@ro-kit/ui-widgets'
 import { arrayBufferToBase64, findLabel, formatXsdDateTimeValueForInput, formatXsdDateValueForInput } from './util.js'
 import { bindEditorTerm, bindEditorTerms, rdfTermId } from './editor.js'
+import { validateLanguageTagInput } from './language-tag.js'
 
 const css = `
 .editor:not([type='checkbox']) { border: 1px solid var(--shacl-border-color, #DDD); }
@@ -161,18 +162,25 @@ export class DefaultTheme extends Theme {
             }
         } else {
             langChooser = document.createElement('input')
-            langChooser.maxLength = 5 // e.g. en-US
             langChooser.size = 5
             langChooser.placeholder = 'lang?'
+            const input = langChooser
+            input.addEventListener('input', () => validateLanguageTagInput(input))
         }
         langChooser.title = 'Language of the text'
         langChooser.classList.add('lang-chooser')
         langChooser.setAttribute('part', 'lang-chooser')
         langChooser.slot = 'suffix'
-        // langChooser is required when editor contains text
-        editor.addEventListener('change', () => {
+        // Validate the suffix as well when callers set values programmatically.
+        const syncEditorValidity = editor.syncValidity?.bind(editor)
+        editor.syncValidity = () => {
+            syncEditorValidity?.()
             langChooser.required = editor.value !== ''
-        })
+            if (langChooser instanceof HTMLInputElement) {
+                validateLanguageTagInput(langChooser)
+            }
+        }
+        editor.addEventListener('change', editor.syncValidity)
         // if lang chooser changes, fire a change event on the text input instead. this is for shacl validation handling.
         langChooser.addEventListener('change', (ev) => {
             ev.stopPropagation()
