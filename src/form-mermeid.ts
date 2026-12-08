@@ -1,14 +1,13 @@
-import { ShaclForm as FormBase } from "./form"
-import { MermeidTheme } from "./mermeid"
-import type { Theme } from './theme'
+import { ShaclForm as FormBase } from './form.js'
+import { MermeidTheme } from './mermeid.js'
 
-export * from './exports'
-export { MermeidTheme } from './mermeid'
+export * from './exports.js'
+export { MermeidTheme } from './mermeid.js'
 
 export class ShaclForm extends FormBase {
     constructor() {
         super()
-        this.config.theme = new MermeidTheme() as unknown as Theme
+        this.config.theme = new MermeidTheme()
     }
 }
 

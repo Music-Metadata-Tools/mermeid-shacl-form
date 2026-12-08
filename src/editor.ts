@@ -41,7 +41,9 @@ export function readEditorTerm(editor: Editor): EditorTerm | undefined {
 }
 
 export function editorToTerm(editor: Editor): EditorTerm | undefined {
-    const boundTerm = readEditorTerm(editor)
+    // A legacy dataset value set by the host application (e.g. MerMEId-MeLODy quick-add)
+    // overrides the bound term, so it must take precedence.
+    const boundTerm = editor.dataset.value ? undefined : readEditorTerm(editor)
     if (boundTerm) {
         return boundTerm
     }
@@ -60,6 +62,10 @@ export function editorToTerm(editor: Editor): EditorTerm | undefined {
     }
     if (!value) {
         return undefined
+    }
+    if (editor.type === 'richtext') {
+        // HTML content (rdf:HTML) may start with '<' and end with '>', never parse it as an IRI
+        return DataFactory.literal(value, languageOrDatatype)
     }
 
     const nodeKind = editor.dataset.nodeKind

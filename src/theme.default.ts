@@ -325,52 +325,46 @@ export class DefaultTheme extends Theme {
     }
 
     createRichTextEditor(label: string, value: Term | null, required: boolean, template: ShaclPropertyTemplate): HTMLElement {
-        const editor = document.createElement('div')
-        editor.id = `e${this.idCtr++}`
-        editor.className = 'editor'
+        // Editor for rdf:HTML literals. The 'richtext' type makes editorToTerm() always emit a literal.
+        const editor = document.createElement('div') as HTMLDivElement & Editor
         editor.classList.add('rich-text-editor')
-        
-        if (template?.minCount !== undefined) {
-            editor.dataset.minCount = String(template.minCount)
-        }
-        if (required) {
-            editor.setAttribute('required', 'true')
-        }
-
-        // Store datatype and other editor properties
-        (editor as any).type = 'richtext'
-        if (template?.datatype) {
-            (editor as any).shaclDatatype = template.datatype
-            editor.setAttribute('data-shacl-datatype', template.datatype.value)
-        }
+        editor.type = 'richtext'
 
         // Hidden input to store serialized HTML
         const hiddenInput = document.createElement('input')
         hiddenInput.type = 'hidden'
         hiddenInput.className = 'rte-hidden-value'
         editor.appendChild(hiddenInput)
-        
+
         // Toolbar
         const toolbar = document.createElement('div')
         toolbar.className = 'rte-toolbar'
-        
+
         const formatButtons = [
             { command: 'bold', label: 'B', title: 'Bold (Ctrl+B)', tag: 'B' },
             { command: 'italic', label: 'I', title: 'Italic (Ctrl+I)', tag: 'I' },
             { command: 'underline', label: 'U', title: 'Underline (Ctrl+U)', tag: 'U' },
-            { command: 'strikeThrough', label: 'S', title: 'Strikethrough', tag: 'S' },
+            { command: 'strikeThrough', label: 'S', title: 'Strikethrough', tag: 'S' }
         ]
-        
+
+        // Editable content area
+        const editableDiv = document.createElement('div')
+        editableDiv.className = 'rte-content'
+        editableDiv.contentEditable = 'true'
+        editableDiv.spellcheck = true
+
         const checkFormatInSelection = (tag: string): boolean => {
             const selection = window.getSelection()
-            if (!selection || selection.rangeCount === 0) return false
-            
+            if (!selection || selection.rangeCount === 0) {
+                return false
+            }
+
             let node = selection.anchorNode
             while (node && node !== editableDiv) {
-                if (node.nodeName === tag || 
+                if (node.nodeName === tag ||
                     (node.nodeName === 'STRONG' && tag === 'B') ||
                     (node.nodeName === 'EM' && tag === 'I') ||
-                    (node.nodeName === 'DEL' && tag === 'S') || 
+                    (node.nodeName === 'DEL' && tag === 'S') ||
                     (node.nodeName === 'STRIKE' && tag === 'S')) {
                     return true
                 }
@@ -378,19 +372,14 @@ export class DefaultTheme extends Theme {
             }
             return false
         }
-        
+
         const updateButtonStates = () => {
-            const buttons = toolbar.querySelectorAll('.rte-button')
-            buttons.forEach(btn => {
+            toolbar.querySelectorAll('.rte-button').forEach(btn => {
                 const tag = btn.getAttribute('data-tag')
-                if (tag && checkFormatInSelection(tag)) {
-                    btn.classList.add('active')
-                } else {
-                    btn.classList.remove('active')
-                }
+                btn.classList.toggle('active', !!tag && checkFormatInSelection(tag))
             })
         }
-        
+
         const createButton = (cmd: string, lbl: string, ttl: string, tag: string) => {
             const btn = document.createElement('button')
             btn.type = 'button'
@@ -403,60 +392,35 @@ export class DefaultTheme extends Theme {
                 e.preventDefault()
                 document.execCommand(cmd, false)
                 editableDiv.focus()
-                setTimeout(() => {
-                    updateButtonStates()
-                }, 0)
+                setTimeout(updateButtonStates, 0)
             })
             btn.addEventListener('click', (e) => {
-                e.preventDefault();
-                setTimeout(() => {
-                    updateButtonStates()
-                }, 0)
+                e.preventDefault()
+                setTimeout(updateButtonStates, 0)
             })
             return btn
         }
-        
+
         formatButtons.forEach(btn => {
             toolbar.appendChild(createButton(btn.command, btn.label, btn.title, btn.tag))
         })
-        
         editor.appendChild(toolbar)
-        
-        // Editable content area
-        const editableDiv = document.createElement('div')
-        editableDiv.className = 'rte-content'
-        editableDiv.contentEditable = 'true'
-        editableDiv.spellcheck = true
-        
-        if (value instanceof Literal) {
-            editableDiv.innerHTML = value.value
-        }
-        
+
         // Sync content to hidden input and dispatch change
         const syncContent = () => {
             hiddenInput.value = editableDiv.innerHTML
             editor.dispatchEvent(new Event('change', { bubbles: true }))
         }
-        
-        editableDiv.addEventListener('input', () => {
-            syncContent()
-            updateButtonStates()
-        })
-        editableDiv.addEventListener('change', () => {
-            syncContent()
-            updateButtonStates()
-        })
-        editableDiv.addEventListener('blur', () => {
-            syncContent()
-            updateButtonStates()
-        })
-        editableDiv.addEventListener('mouseup', () => {
-            updateButtonStates()
-        })
-        editableDiv.addEventListener('keyup', () => {
-            updateButtonStates()
-        })
-        
+
+        for (const eventName of ['input', 'change', 'blur']) {
+            editableDiv.addEventListener(eventName, () => {
+                syncContent()
+                updateButtonStates()
+            })
+        }
+        editableDiv.addEventListener('mouseup', updateButtonStates)
+        editableDiv.addEventListener('keyup', updateButtonStates)
+
         // Handle Enter key to insert <br> instead of new div
         editableDiv.addEventListener('keydown', (e) => {
             if (e.key === 'Enter' && !e.shiftKey) {
@@ -465,10 +429,31 @@ export class DefaultTheme extends Theme {
                 syncContent()
             }
         })
-        
+
+        // Pasted or dropped content is inserted as plain text (formatting is discarded)
+        const insertPlainText = (text: string) => {
+            const escaped = text
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/\r\n?/g, '\n')
+                .replace(/\n/g, '<br>')
+            document.execCommand('insertHTML', false, escaped)
+            syncContent()
+            updateButtonStates()
+        }
+        editableDiv.addEventListener('paste', (e) => {
+            e.preventDefault()
+            insertPlainText(e.clipboardData?.getData('text/plain') ?? '')
+        })
+        editableDiv.addEventListener('drop', (e) => {
+            e.preventDefault()
+            insertPlainText(e.dataTransfer?.getData('text/plain') ?? '')
+        })
+
         editor.appendChild(editableDiv)
-        
-        // Setup editor property getter/setter
+
+        // Expose the HTML content as the editor value (also used by createDefaultTemplate)
         Object.defineProperty(editor, 'value', {
             get() {
                 return editableDiv.innerHTML
@@ -479,19 +464,11 @@ export class DefaultTheme extends Theme {
             }
         })
 
-        const labelElem = document.createElement('label')
-        labelElem.htmlFor = editor.id
-        labelElem.innerText = label
-        if (template?.description) {
-            labelElem.setAttribute('title', template.description.value)
+        const result = this.createDefaultTemplate(label, value, required, editor, template)
+        if (editor.disabled) {
+            editableDiv.contentEditable = 'false'
+            toolbar.hidden = true
         }
-        if (required) {
-            labelElem.classList.add('required')
-        }
-
-        const result = document.createElement('div')
-        result.appendChild(labelElem)
-        result.appendChild(editor)
         return result
     }
 
