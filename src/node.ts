@@ -1,13 +1,15 @@
-import { BlankNode, DataFactory, NamedNode, Store } from 'n3'
+import { BlankNode, DataFactory, NamedNode, Quad, Store } from 'n3'
 import { Term } from '@rdfjs/types'
-import { PREFIX_SHACL, RDF_PREDICATE_TYPE } from './constants'
-import { ShaclProperty } from './property'
-import { createShaclGroup } from './group'
+import { PREFIX_SHACL, RDF_PREDICATE_TYPE } from './constants.js'
+import { ShaclProperty } from './property.js'
+import { createShaclGroup } from './group.js'
 import { v4 as uuidv4 } from 'uuid'
-import { createShaclOrConstraint, resolveShaclOrConstraintOnNode } from './constraints'
-import { Config } from './config'
-import { ShaclNodeTemplate, mergeOverriddenProperties } from './node-template'
-import { ShaclPropertyTemplate } from './property-template'
+import { createShaclOrConstraint, resolveShaclOrConstraintOnNode } from './constraints.js'
+import { Config } from './config.js'
+import { ShaclNodeTemplate, mergeOverriddenProperties } from './node-template.js'
+import { ShaclPropertyTemplate } from './property-template.js'
+import { findLabel } from './util.js'
+import type { QueryPathSegment } from './query/index.js'
 
 export class ShaclNode extends HTMLElement {
     nodeId: NamedNode | BlankNode
@@ -15,12 +17,16 @@ export class ShaclNode extends HTMLElement {
     linked: boolean
     ready: Promise<void>
     ancestorShapeIds: Set<string>
+    queryContext?: QueryPathContext
+    private readonly bindingContext: BindingContext
 
-    constructor(template: ShaclNodeTemplate, valueSubject: NamedNode | BlankNode | undefined, nodeKind?: NamedNode, label?: string, linked?: boolean, ancestorShapeIds: Set<string> = new Set()) {
+    constructor(template: ShaclNodeTemplate, valueSubject: NamedNode | BlankNode | undefined, nodeKind?: NamedNode, label?: string, linked?: boolean, ancestorShapeIds: Set<string> = new Set(), queryContext?: QueryPathContext, bindingContext = BindingContext.create()) {
         super()
         this.template = template
         this.linked = linked ?? false
         this.ancestorShapeIds = ancestorShapeIds
+        this.queryContext = queryContext
+        this.bindingContext = bindingContext
         this.setAttribute('part', 'node')
         let nodeId: NamedNode | BlankNode | undefined = valueSubject
         if (!nodeId) {
@@ -40,34 +46,46 @@ export class ShaclNode extends HTMLElement {
         this.nodeId = nodeId
 
         // check if the form already contains the node/value pair to prevent recursion
-        const id = JSON.stringify([template.id, valueSubject])
+        const id = JSON.stringify([template.id, this.nodeId])
         if (valueSubject && template.config.renderedNodes.has(id)) {
             // node/value pair is already rendered in the form, so just display a reference
-            label = label || "Link"
+            label = label || 'Link'
             const labelElem = document.createElement('label')
             labelElem.innerText = label
             labelElem.classList.add('linked')
             this.appendChild(labelElem)
             const existingPart = this.getAttribute('part')
             this.setAttribute('part', `${existingPart ? existingPart + ' ' : ''}linked-node`)
+            // expose the node id on reference nodes too, so that it is not offered as valid link candidate again
+            // querySelector needs additional filter :not([part~='linked-node']) to get real node
+            this.dataset.nodeId = this.nodeId.id
 
             const anchor = document.createElement('a')
             const refId = (valueSubject.termType === 'BlankNode') ? '_:' + valueSubject.value : valueSubject.value
-            anchor.innerText = refId
+            const target = Array.from(this.template.config.form.querySelectorAll<ShaclNode>('shacl-node:not([part~="linked-node"])'))
+                .find(node => node.nodeId.equals(valueSubject))
+            const graph = new Store()
+            target?.toRDF(graph)
+            anchor.innerText = findLabel([
+                ...graph.getQuads(valueSubject, null, null, null),
+                ...this.template.config.store.getQuads(valueSubject, null, null, null)
+            ], this.template.config.languages) || refId
             anchor.classList.add('ref-link')
             anchor.onclick = () => {
                 // if anchor is clicked, scroll referenced shacl node into view
-                this.template.config.form.querySelector(`shacl-node[data-node-id='${refId}']`)?.scrollIntoView()
+                this.template.config.form.querySelector(`shacl-node[data-node-id='${refId}']:not([part~='linked-node'])`)?.scrollIntoView()
             }
             this.appendChild(anchor)
             this.style.flexDirection = 'row'
             this.ready = Promise.resolve()
         } else {
-            if (valueSubject) {
-                template.config.renderedNodes.add(id)
-            }
+            // Track generated nodes as well as nodes bound from an input graph so
+            // subsequent properties can render a reference instead of a duplicate.
+            template.config.renderedNodes.add(id)
             const ancestorShapeIds = this.ancestorShapeIds
             const currentShapeId = this.template.id.value
+            const currentQueryContext = this.queryContext
+            const currentBindingContext = this.bindingContext
             this.dataset.nodeId = this.nodeId.id
             if (this.template.config.attributes.showNodeIds !== null) {
                 const div = document.createElement('div')
@@ -81,13 +99,13 @@ export class ShaclNode extends HTMLElement {
                 const childAncestorShapeIds = new Set(ancestorShapeIds)
                 childAncestorShapeIds.add(currentShapeId)
                 // first output this shape's properties and then create extended shapes. this ensures that the values graph is bound to the most specific property.
-                for (const [_, properties] of Object.entries(template.properties)) {
+                for (const properties of Object.values(template.properties)) {
                     for (const property of properties) {
                         await this.addPropertyInstance(property, valueSubject, properties.length > 1)
                     }
                 }
                 for (const shape of template.extendedShapes) {
-                    const node = new ShaclNode(shape, valueSubject, undefined, undefined, linked, childAncestorShapeIds)
+                    const node = new ShaclNode(shape, valueSubject, undefined, undefined, linked, childAncestorShapeIds, currentQueryContext, currentBindingContext.forInheritedShape())
                     this.prepend(node)
                     await node.ready
                 }
@@ -104,6 +122,16 @@ export class ShaclNode extends HTMLElement {
                     this.prepend(header)
                 }
             })()
+        }
+    }
+
+    shouldBindPropertyValue(value: Quad): boolean {
+        return !this.linked || !this.bindingContext.wasBoundByDescendant(value)
+    }
+
+    recordBoundPropertyValue(value: Quad) {
+        if (this.linked) {
+            this.bindingContext.record(value)
         }
     }
 
@@ -135,8 +163,9 @@ export class ShaclNode extends HTMLElement {
                 // check if group element already exists, otherwise create it
                 let group = this.querySelector(`:scope > .shacl-group[data-subject='${template.group}']`) as HTMLElement
                 if (!group) {
-                    group = createShaclGroup(template.group, template.config)
-                    this.appendChild(group)
+                    const createdGroup = createShaclGroup(template.group, template.config)
+                    group = createdGroup.element
+                    insertInOrder(this, group, createdGroup.order)
                 }
                 container = group
             } else {
@@ -144,16 +173,24 @@ export class ShaclNode extends HTMLElement {
             }
         }
         const property = new ShaclProperty(template, this)
-        await property.bindValues(valueSubject, multiValuedPath)
+        if (template.config.queryMode) {
+            await property.initializeQuery()
+        } else {
+            await property.bindValues(valueSubject, multiValuedPath)
+        }
 
-        // do not add empty properties (i.e. properties with no instances). This can be the case e.g. in viewer mode when there is no data for the respective property.
-        if (template.config.editMode || property.instanceCount() > 0) {
+        // Linked nodes are read-only even inside an edit form. Treat their empty
+        // properties like view-mode properties instead of creating edit controls.
+        const editable = template.config.editMode && !this.linked
+        if (editable || template.config.queryMode || property.instanceCount() > 0) {
             if (container) {
-                container.appendChild(property)
+                insertInOrder(container, property, template.order)
             } else {
-                this.appendChild(property)
+                insertInOrder(this, property, template.order)
             }
-            await property.updateControls()
+            if (!template.config.queryMode && !this.linked) {
+                await property.updateControls()
+            }
         }
     }
 
@@ -163,7 +200,7 @@ export class ShaclNode extends HTMLElement {
             const resolvedPropertySubjects = resolveShaclOrConstraintOnNode(options, valueSubject, config)
             if (resolvedPropertySubjects.length) {
                 for (const propertySubject of resolvedPropertySubjects) {
-                   await this.addPropertyInstance(config.getPropertyTemplate(propertySubject, this.template), valueSubject)
+                    await this.addPropertyInstance(config.getPropertyTemplate(propertySubject, this.template), valueSubject)
                 }
                 resolved = true
             }
@@ -172,6 +209,50 @@ export class ShaclNode extends HTMLElement {
             this.appendChild(createShaclOrConstraint(options, this, config))
         }
     }
+}
+
+export class BindingContext {
+    private readonly inheritedValues: Set<string>
+    private readonly boundValues = new Set<string>()
+
+    private constructor(inheritedValues: Iterable<string>) {
+        this.inheritedValues = new Set(inheritedValues)
+    }
+
+    static create(): BindingContext {
+        return new BindingContext([])
+    }
+
+    wasBoundByDescendant(value: Quad): boolean {
+        return this.inheritedValues.has(this.key(value))
+    }
+
+    record(value: Quad) {
+        this.boundValues.add(this.key(value))
+    }
+
+    forInheritedShape(): BindingContext {
+        return new BindingContext([...this.inheritedValues, ...this.boundValues])
+    }
+
+    private key(value: Quad): string {
+        return `${value.predicate.id}\0${value.object.id}`
+    }
+}
+
+const elementOrders = new WeakMap<Element, number>()
+
+function insertInOrder(container: HTMLElement, element: HTMLElement, order = 0) {
+    elementOrders.set(element, order)
+    const nextElement = Array.from(container.children).find(child => {
+        return child !== element && (elementOrders.get(child) ?? 0) > order
+    })
+    container.insertBefore(element, nextElement ?? null)
+}
+
+export type QueryPathContext = {
+    path: QueryPathSegment[]
+    shapePath: string[]
 }
 
 window.customElements.define('shacl-node', ShaclNode)

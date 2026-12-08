@@ -1,6 +1,7 @@
-import { Literal, NamedNode, Prefixes, Quad, Store } from 'n3'
+import { BlankNode, DataFactory, DefaultGraph, Literal, NamedNode, Prefixes, Quad, Store, Term as N3Term } from 'n3'
 import {
     DATA_GRAPH,
+    OWL_PREDICATE_IMPORTS,
     PREFIX_DCTERMS,
     PREFIX_FOAF,
     PREFIX_RDF,
@@ -13,12 +14,12 @@ import {
     SHACL_PREDICATE_TARGET_CLASS,
     SHAPES_GRAPH,
     SKOS_PREDICATE_BROADER,
-    SKOS_PREDICATE_NARROWER,
-} from './constants'
+    SKOS_PREDICATE_NARROWER
+} from './constants.js'
 import { Term } from '@rdfjs/types'
-import { InputListEntry } from './theme'
-import { ShaclPropertyTemplate } from './property-template'
-import { ShaclNodeTemplate } from './node-template'
+import { InputListEntry } from './theme.js'
+import { ShaclPropertyTemplate } from './property-template.js'
+import { ShaclNodeTemplate } from './node-template.js'
 
 export function findObjectValueByPredicate(quads: Quad[], predicate: string, prefix: string = PREFIX_SHACL, languages?: string[]): string {
     let result = ''
@@ -89,22 +90,43 @@ export function removePrefixes(id: string, prefixes: Prefixes): string {
     return id
 }
 
-function findClassInstancesFromOwlImports(
-    clazz: NamedNode,
+function findVisibleClassInstanceGraphs(
     context: ShaclNodeTemplate | ShaclPropertyTemplate,
     store: Store,
-    instances: Term[],
-    alreadyCheckedImports = new Set<string>(),
-) {
+    graphs = new Map<string, NamedNode | DefaultGraph>()
+): Array<NamedNode | DefaultGraph> {
+    graphs.set(SHAPES_GRAPH.id, SHAPES_GRAPH)
+    graphs.set(DATA_GRAPH.id, DATA_GRAPH)
+    const valuesGraph = context.config.valuesGraphId ?? DataFactory.defaultGraph()
+    graphs.set(valuesGraph.id, valuesGraph)
+
     for (const owlImport of context.owlImports) {
-        if (!alreadyCheckedImports.has(owlImport.id)) {
-            alreadyCheckedImports.add(owlImport.id)
-            instances.push(...store.getSubjects(RDF_PREDICATE_TYPE, clazz, owlImport))
-        }
+        addImportGraph(owlImport, store, graphs)
     }
     if (context.parent) {
-        findClassInstancesFromOwlImports(clazz, context.parent, store, instances, alreadyCheckedImports)
+        findVisibleClassInstanceGraphs(context.parent, store, graphs)
     }
+    return [...graphs.values()]
+}
+
+function addImportGraph(importGraph: NamedNode, store: Store, graphs: Map<string, NamedNode | DefaultGraph>) {
+    if (graphs.has(importGraph.id)) {
+        return
+    }
+    graphs.set(importGraph.id, importGraph)
+    for (const recursiveImport of store.getObjects(null, OWL_PREDICATE_IMPORTS, importGraph)) {
+        if (recursiveImport.termType === 'NamedNode') {
+            addImportGraph(recursiveImport as NamedNode, store, graphs)
+        }
+    }
+}
+
+function getSubjectsFromGraphs(store: Store, predicate: NamedNode, object: NamedNode, graphs: Array<NamedNode | DefaultGraph>): Array<NamedNode | BlankNode> {
+    return graphs.flatMap(graph => store.getSubjects(predicate, object, graph) as Array<NamedNode | BlankNode>)
+}
+
+function getObjectsFromGraphs(store: Store, subject: NamedNode | BlankNode, predicate: NamedNode, graphs: Array<NamedNode | DefaultGraph>): N3Term[] {
+    return graphs.flatMap(graph => store.getObjects(subject, predicate, graph) as N3Term[])
 }
 
 export function findInstancesOf(clazz: NamedNode, template: ShaclPropertyTemplate): InputListEntry[] {
@@ -113,12 +135,8 @@ export function findInstancesOf(clazz: NamedNode, template: ShaclPropertyTemplat
         const list = template.config.lists[template.in]
         return createInputListEntries(list?.length ? list : [], template.config.store, template.config.languages)
     } else {
-        // find instances in the shapes graph
-        const instances = template.config.store.getSubjects(RDF_PREDICATE_TYPE, clazz, SHAPES_GRAPH)
-        // find instances in the data graph
-        instances.push(...template.config.store.getSubjects(RDF_PREDICATE_TYPE, clazz, DATA_GRAPH))
-        // find instances in imported taxonomies and shapes (these are scoped, depending on the location of the owl:imports statement)
-        findClassInstancesFromOwlImports(clazz, template, template.config.store, instances)
+        const visibleGraphs = findVisibleClassInstanceGraphs(template, template.config.store)
+        const instances = getSubjectsFromGraphs(template.config.store, RDF_PREDICATE_TYPE, clazz, visibleGraphs)
 
         // initialize structures needed for building a class instance hierarchy
         const nodes = new Map<string, InputListEntry>() // URI -> InputListEntry
@@ -129,23 +147,23 @@ export function findInstancesOf(clazz: NamedNode, template: ShaclPropertyTemplat
             nodes.set(instance.id, {
                 value: instance,
                 label: findLabel(template.config.store.getQuads(instance, null, null, null), template.config.languages),
-                children: [],
+                children: []
             })
         }
 
         // record broader/narrower/subClassOf hierarchical relationships
         for (const instance of instances) {
-            for (const parent of template.config.store.getObjects(instance, SKOS_PREDICATE_BROADER, null)) {
+            for (const parent of getObjectsFromGraphs(template.config.store, instance, SKOS_PREDICATE_BROADER, visibleGraphs)) {
                 if (nodes.has(parent.id)) {
                     childToParent.set(instance.id, parent.id)
                 }
             }
-            for (const child of template.config.store.getObjects(instance, SKOS_PREDICATE_NARROWER, null)) {
+            for (const child of getObjectsFromGraphs(template.config.store, instance, SKOS_PREDICATE_NARROWER, visibleGraphs)) {
                 if (nodes.has(child.id)) {
                     childToParent.set(child.id, instance.id)
                 }
             }
-            for (const parent of template.config.store.getObjects(instance, RDFS_PREDICATE_SUBCLASS_OF, null)) {
+            for (const parent of getObjectsFromGraphs(template.config.store, instance, RDFS_PREDICATE_SUBCLASS_OF, visibleGraphs)) {
                 if (nodes.has(parent.id)) {
                     childToParent.set(instance.id, parent.id)
                 }
@@ -166,7 +184,7 @@ export function findInstancesOf(clazz: NamedNode, template: ShaclPropertyTemplat
         }
 
         // add sub class instances
-        for (const subClass of template.config.store.getSubjects(RDFS_PREDICATE_SUBCLASS_OF, clazz, null)) {
+        for (const subClass of getSubjectsFromGraphs(template.config.store, RDFS_PREDICATE_SUBCLASS_OF, clazz, visibleGraphs)) {
             roots.push(...findInstancesOf(subClass as NamedNode, template))
         }
         return roots
@@ -181,6 +199,16 @@ export function isURL(input: string): boolean {
         return false
     }
     return url.protocol === 'http:' || url.protocol === 'https:'
+}
+
+export function arrayBufferToBase64(buffer: ArrayBuffer): string {
+    const bytes = new Uint8Array(buffer)
+    const chunkSize = 0x8000
+    let binary = ''
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+        binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize))
+    }
+    return btoa(binary)
 }
 
 export function prioritizeByLanguage(languages: string[], text1?: Literal, text2?: Literal): Literal | undefined {
@@ -222,12 +250,12 @@ export function formatXsdDateValueForInput(value: string) {
         }
         return {
             value: dateTimeTokens[1],
-            suffix: dateTimeTokens[5] || '',
+            suffix: dateTimeTokens[5] || ''
         }
     }
     return {
         value: tokens[1],
-        suffix: tokens[2] || '',
+        suffix: tokens[2] || ''
     }
 }
 
@@ -240,12 +268,12 @@ export function formatXsdDateTimeValueForInput(value: string) {
         }
         return {
             value: `${dateTokens[1]}T00:00:00`,
-            suffix: dateTokens[2] || '',
+            suffix: dateTokens[2] || ''
         }
     }
     return {
         value: `${tokens[1]}T${tokens[2]}:${tokens[3] || '00'}`,
-        suffix: tokens[5] || '',
+        suffix: tokens[5] || ''
     }
 }
 
@@ -265,13 +293,14 @@ export function serializeXsdDateTimeValue(value: string, suffix = '') {
     return `${tokens[1]}:${tokens[2] || '00'}${tokens[3] || ''}${suffix}`
 }
 
-export function findAllClasses(store: Store) {
+export function findAllClasses(store: Store, graphs: NamedNode[] = [SHAPES_GRAPH]) {
     const classes = new Set<string>()
-    for (const clazz of store.getObjects(null, SHACL_PREDICATE_CLASS, SHAPES_GRAPH)) {
-        classes.add(clazz.value)
-    }
-    for (const clazz of store.getObjects(null, SHACL_PREDICATE_TARGET_CLASS, SHAPES_GRAPH)) {
-        classes.add(clazz.value)
+    for (const graph of graphs) {
+        for (const predicate of [SHACL_PREDICATE_CLASS, SHACL_PREDICATE_TARGET_CLASS]) {
+            for (const clazz of store.getObjects(null, predicate, graph)) {
+                classes.add(clazz.value)
+            }
+        }
     }
     return classes
 }
@@ -293,8 +322,8 @@ export function extractLists(store: Store, { remove = false, ignoreErrors = fals
     const onError = ignoreErrors
         ? () => true
         : (node: Term, message: string) => {
-              throw new Error(`${node.value} ${message}`)
-          }
+            throw new Error(`${node.value} ${message}`)
+        }
 
     // Traverse each list from its tail
     const tails = store.getQuads(null, PREFIX_RDF + 'rest', PREFIX_RDF + 'nil', null)
@@ -319,23 +348,28 @@ export function extractLists(store: Store, { remove = false, ignoreErrors = fals
             // Find the first and rest of this list node
             for (let i = 0; i < subjectQuads.length && !malformed; i++) {
                 quad = subjectQuads[i]
-                if (!quad.graph.equals(graph)) malformed = onError(current, 'not confined to single graph')
-                else if (head) malformed = onError(current, 'has non-list arcs out')
-                // one rdf:first
-                else if (quad.predicate.value === PREFIX_RDF + 'first') {
-                    if (first) malformed = onError(current, 'has multiple rdf:first arcs')
-                    else toRemove.push((first = quad))
-                }
-
-                // one rdf:rest
-                else if (quad.predicate.value === PREFIX_RDF + 'rest') {
-                    if (rest) malformed = onError(current, 'has multiple rdf:rest arcs')
-                    else toRemove.push((rest = quad))
-                }
-
-                // alien triple
-                else if (objectQuads.length) malformed = onError(current, "can't be subject and object")
-                else {
+                if (!quad.graph.equals(graph)) {
+                    malformed = onError(current, 'not confined to single graph')
+                } else if (head) {
+                    malformed = onError(current, 'has non-list arcs out')
+                } else if (quad.predicate.value === PREFIX_RDF + 'first') {
+                    // one rdf:first
+                    if (first) {
+                        malformed = onError(current, 'has multiple rdf:first arcs')
+                    } else {
+                        toRemove.push((first = quad))
+                    }
+                } else if (quad.predicate.value === PREFIX_RDF + 'rest') {
+                    // one rdf:rest
+                    if (rest) {
+                        malformed = onError(current, 'has multiple rdf:rest arcs')
+                    } else {
+                        toRemove.push((rest = quad))
+                    }
+                } else if (objectQuads.length) {
+                    // alien triple
+                    malformed = onError(current, "can't be subject and object")
+                } else {
                     head = quad // e.g. { (1 2 3) :p :o }
                     headPos = 'subject'
                 }
@@ -345,11 +379,15 @@ export function extractLists(store: Store, { remove = false, ignoreErrors = fals
             // { (1 2) :p :o } arrives here with head set to the list.
             for (let i = 0; i < objectQuads.length && !malformed; ++i) {
                 quad = objectQuads[i]
-                if (head) malformed = onError(current, "can't have coreferences")
-                // one rdf:rest
-                else if (quad.predicate.value === PREFIX_RDF + 'rest') {
-                    if (parent) malformed = onError(current, 'has incoming rdf:rest arcs')
-                    else parent = quad
+                if (head) {
+                    malformed = onError(current, "can't have coreferences")
+                } else if (quad.predicate.value === PREFIX_RDF + 'rest') {
+                    // one rdf:rest
+                    if (parent) {
+                        malformed = onError(current, 'has incoming rdf:rest arcs')
+                    } else {
+                        parent = quad
+                    }
                 } else {
                     head = quad // e.g. { :s :p (1 2) }
                     headPos = 'object'
@@ -357,21 +395,27 @@ export function extractLists(store: Store, { remove = false, ignoreErrors = fals
             }
 
             // Store the list item and continue with parent
-            if (!first) malformed = onError(current, 'has no list head')
-            else items.unshift(first.object)
+            if (!first) {
+                malformed = onError(current, 'has no list head')
+            } else {
+                items.unshift(first.object)
+            }
             current = parent && parent.subject
         }
 
         // Don't remove any quads if the list is malformed
-        if (malformed) remove = false
-        // Store the list under the value of its head
-        else if (head) {
+        if (malformed) {
+            remove = false
+        } else if (head) {
+            // Store the list under the value of its head
             // @ts-expect-error using strings to index object
             lists[head[headPos].value] = items
         }
     })
 
     // Remove list quads if requested
-    if (remove) store.removeQuads(toRemove)
+    if (remove) {
+        store.removeQuads(toRemove)
+    }
     return lists
 }

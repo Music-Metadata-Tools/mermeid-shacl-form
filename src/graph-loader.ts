@@ -1,10 +1,10 @@
 import { Store, Quad, NamedNode, DataFactory } from 'n3'
-import { DATA_GRAPH, DCTERMS_PREDICATE_CONFORMS_TO, OWL_PREDICATE_IMPORTS, RDF_PREDICATE_TYPE, SHACL_OBJECT_NODE_SHAPE, SHAPES_GRAPH } from './constants'
-import { findAllClasses, isURL } from './util'
-import { ClassInstanceProvider, RdfUrlResolver } from './plugin'
-import { loadRDF, prefixes } from './rdf-loader'
+import { DATA_GRAPH, DCTERMS_PREDICATE_CONFORMS_TO, OWL_PREDICATE_IMPORTS, RDF_PREDICATE_TYPE, SHACL_OBJECT_NODE_SHAPE, SHAPES_GRAPH } from './constants.js'
+import { findAllClasses, isURL } from './util.js'
+import { ClassInstanceProvider, RdfUrlResolver } from './plugin.js'
+import { loadRDF, prefixes } from './rdf-loader.js'
 
-export { rdfCache, prefixes, fetchRDF, parseRDF } from './rdf-loader'
+export { rdfCache, prefixes, fetchRDF, parseRDF } from './rdf-loader.js'
 
 export interface LoaderAttributes {
     loadOwlImports: boolean
@@ -45,7 +45,7 @@ export function findConformsToShapeSubject(store: Store, valuesSubject: string):
     }
 }
 
-export async function loadGraphs(atts: LoaderAttributes) {
+export async function loadGraphs(atts: LoaderAttributes, originalValues?: Store) {
     const ctx: LoaderContext = {
         store: new Store(),
         importedUrls: [],
@@ -59,24 +59,11 @@ export async function loadGraphs(atts: LoaderAttributes) {
         promises.push(importRDF(loadRDF({ url: atts.shapesUrl, proxy: ctx.atts.proxy, rdfUrlResolver: ctx.atts.rdfUrlResolver }), ctx, SHAPES_GRAPH))
     }
     if (atts.values) {
-        promises.push(importRDF(loadRDF({ rdf: atts.values }), ctx, DATA_GRAPH))
+        promises.push(importRDF(loadRDF({ rdf: atts.values }), ctx, DATA_GRAPH, originalValues))
     } else if (atts.valuesUrl) {
-        promises.push(importRDF(loadRDF({ url: atts.valuesUrl, proxy: ctx.atts.proxy, rdfUrlResolver: ctx.atts.rdfUrlResolver }), ctx, DATA_GRAPH))
+        promises.push(importRDF(loadRDF({ url: atts.valuesUrl, proxy: ctx.atts.proxy, rdfUrlResolver: ctx.atts.rdfUrlResolver }), ctx, DATA_GRAPH, originalValues))
     }
     await Promise.all(promises)
-
-    // conditionally load class instances
-    if (atts.classInstanceProvider) {
-        try {
-            const classes = findAllClasses(ctx.store)
-            const rdf = await atts.classInstanceProvider(classes)
-            if (rdf) {
-                await importRDF(loadRDF({ rdf }), ctx, SHAPES_GRAPH)
-            }
-        } catch (e) {
-            console.error('failed loading class instances', e)
-        }
-    }
 
     if (!atts.valuesSubject) {
         atts.valuesSubject = findConformsToValuesSubject(ctx.store) || null
@@ -109,14 +96,28 @@ export async function loadGraphs(atts: LoaderAttributes) {
             console.warn(e)
         }
     }
+    // Load class instances after all shapes and their recursive imports are available.
+    if (atts.classInstanceProvider) {
+        try {
+            const graphs = [SHAPES_GRAPH, ...ctx.importedUrls.map(url => DataFactory.namedNode(url))]
+            const classes = findAllClasses(ctx.store, graphs)
+            const rdf = await atts.classInstanceProvider(classes)
+            if (rdf) {
+                await importRDF(loadRDF({ rdf }), ctx, SHAPES_GRAPH)
+            }
+        } catch (e) {
+            console.error('failed loading class instances', e)
+        }
+    }
     return ctx.store
 }
 
-export async function importRDF(rdf: Promise<Quad[]>, ctx: LoaderContext, graph: NamedNode) {
+export async function importRDF(rdf: Promise<Quad[]>, ctx: LoaderContext, graph: NamedNode, originalValues?: Store) {
     const quads = await rdf
     const dependencies: Promise<void>[] = []
 
     for (const quad of quads) {
+        originalValues?.add(quad)
         // if we have quads (named graphs) in the data graph then keep the graph id if it is not the value subject
         let targetGraph = graph
         if (ctx.atts.valuesSubject && DATA_GRAPH.equals(graph)) {

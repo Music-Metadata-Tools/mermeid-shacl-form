@@ -1,5 +1,5 @@
 # SHACL Form Generator
-An HTML5 web component to edit and view [RDF](https://www.w3.org/RDF/) data that conform to [SHACL shapes](https://www.w3.org/TR/shacl/).
+An HTML5 web component to edit, view and query [RDF](https://www.w3.org/RDF/) data that conform to [SHACL shapes](https://www.w3.org/TR/shacl/).
 
 ## [See demo here](https://ulb-darmstadt.github.io/shacl-form/)
 
@@ -56,7 +56,7 @@ npm i @ulb-darmstadt/shacl-form
 This package has peer dependencies; install them in your app as well:
 
 ```console
-npm i @ro-kit/ui-widgets jsonld leaflet leaflet-editable leaflet.fullscreen n3 rdfxml-streaming-parser shacl-engine uuid
+npm i @ro-kit/ui-widgets jsonld leaflet leaflet-editable leaflet.fullscreen leaflet.heat n3 rdfxml-streaming-parser shacl-engine uuid
 ```
 
 Load the web component in your app. For a Vite/webpack-style project, import it once at startup:
@@ -83,16 +83,18 @@ Attribute | Description
 ---|---
 data-shapes | SHACL shape definitions (e.g. Turtle) used to generate the form
 data-shapes-url | When `data-shapes` is not set, load SHACL shapes from this URL
-data-shape-subject | Optional subject IRI for the root `sh:NodeShape`. If not set, the `<shacl-form>` first tries to resolve the root shape from `data-values-subject` and loaded data, preferring `dcterms:conformsTo`, then `rdf:type` / `sh:targetClass`, and finally falling back to the first node shape in the shapes graph
+data-shape-subject | Optional subject IRI for the root `sh:NodeShape`. If not set, `<shacl-form>` first tries to resolve the root shape from `data-values-subject` and loaded data, preferring `dcterms:conformsTo`, then `rdf:type` / `sh:targetClass`, and finally falling back to the most specific node shape in the shapes graph. Shapes referenced by other node shapes via constraints such as `sh:node`, `sh:qualifiedValueShape`, `sh:or`, or `owl:imports` are not considered roots; among the remaining root candidates, the shape referencing the most other node shapes is used
 data-values | RDF triples (e.g. Turtle) used to prefill the form
 data-values-url | When `data-values` is not set, load RDF triples from this URL
 data-values-subject | Subject (IRI or blank node id) for generated data. If not set, a blank node with a new UUID is created. If `data-values` or `data-values-url` is set, this id is used to find the root node in the data graph. When exactly one `dcterms:conformsTo` statement exists in the loaded data graph, its subject is used automatically. For the selected subject, a `dcterms:conformsTo` object that is a known `sh:NodeShape` is used as the root shape before falling back to `rdf:type` / `sh:targetClass`
 data-values-namespace | RDF namespace used when generating new RDF subjects. Default is empty, which yields blank nodes
 data-values-graph | If set, serialization creates a named graph with this IRI
+data-preserve-unmapped-values | If set, `toRDF()` overlays the current form values onto the complete original values dataset instead of returning only SHACL-managed values. Removed form values are replaced, unrelated triples and named graphs are retained, and blank-node subgraphs orphaned by an edit are removed
 data-language | Language for `langString` values (e.g. in `sh:name` or `rdfs:label`). Default is [`navigator.language`](https://developer.mozilla.org/en-US/docs/Web/API/Navigator/language) with fallback to [`navigator.languages`](https://developer.mozilla.org/en-US/docs/Web/API/Navigator/languages)
 data-loading | Text displayed while the component initializes. Default is `"Loading..."`
 data-ignore-owl-imports | By default, `owl:imports` URLs are fetched and merged into the shapes graph. Set this attribute to disable that behavior
 data-view | When set, turns the component into a viewer that displays the data graph without editing
+data-mode | Explicit component mode: `edit` (default), `view`, or `query`. When omitted, the legacy `data-view` attribute continues to select viewer mode
 data-collapse | When set, `sh:group`s and properties with `sh:node` and `sh:maxCount` != 1 are rendered in a collapsible accordion. Use value `"open"` to start expanded
 data-submit-button | [Ignored when `data-view` is set] Adds a submit button. The attribute value is used as the label. `submit` events fire only when the data validates
 data-generate-node-shape-reference | When generating RDF data, adds a triple that references the root `sh:NodeShape`. Default predicate is `http://purl.org/dc/terms/conformsTo`. Set to an empty string to disable
@@ -110,6 +112,11 @@ data-use-shadow-root | Boolean string indicating whether `<shacl-form>` renders 
 toRDF(graph?: Store): Store
 ```
 Writes the current form values into the given graph. If no graph is provided, a new [N3 Store](https://github.com/rdfjs/N3.js#storing) is created.
+
+When `data-preserve-unmapped-values` is set, the original values dataset is added
+to the destination graph first. Original values managed by rendered SHACL fields
+are replaced with their current form values, while unmapped triples are retained.
+The default remains projection-only serialization.
 
 ```typescript
 serialize(format?: string, graph?: Store): string
@@ -146,6 +153,21 @@ setResourceLinkProvider(provider: ResourceLinkProvider)
 ```
 Registers a provider for linking existing resources. It can list resources that conform to a node shape and load RDF for the selected resources. See [below](#resourceLinkProvider).
 
+```typescript
+setQueryFacetProvider(provider: QueryFacetProvider)
+```
+See the [query mode guide](./src/query/query-mode.md)
+
+```typescript
+getQuery(): Query
+```
+See the [query mode guide](./src/query/query-mode.md)
+
+```typescript
+refreshQueryFacets()
+```
+See the [query mode guide](./src/query/query-mode.md)
+
 ## Features
 
 ### Validation
@@ -160,6 +182,10 @@ In edit mode, `<shacl-form>` validates the constructed data graph using [shacl-e
 
 `<shacl-form>` is both an editor and a viewer. Set `data-view` and bind a shapes graph and a data graph to render a read-only view. See the [demo](https://ulb-darmstadt.github.io/shacl-form/#viewer-mode).
 
+### Query mode
+
+See the [query mode guide](./src/query/query-mode.md) and the [demo](https://ulb-darmstadt.github.io/shacl-form/#query-mode).
+
 ### Additional RDF for the shapes graph
 
 Besides `data-shapes` and `data-shapes-url`, `shacl-form` can enrich the shapes graph in three ways:
@@ -168,7 +194,7 @@ Besides `data-shapes` and `data-shapes-url`, `shacl-form` can enrich the shapes 
 
    While parsing the shapes graph, any `owl:imports` predicate with a valid HTTP URL is fetched, parsed, and added as a named graph. That graph is scoped to the node where the `owl:imports` statement appears and its child nodes.
 
-   The [example shapes graph](https://ulb-darmstadt.github.io/shacl-form/#example) contains the following triples:
+   The [example shapes graph](https://ulb-darmstadt.github.io/shacl-form/#edit-mode) contains the following triples:
 
    ```
    example:Attribution
@@ -211,7 +237,7 @@ Besides `data-shapes` and `data-shapes-url`, `shacl-form` can enrich the shapes 
 
    Use this when a property has `sh:class` and the available instances should come from an external source. The callback returns RDF, for example `text/turtle`, containing instances of the requested class.
 
-   In [this example](https://ulb-darmstadt.github.io/shacl-form/#example), the code:
+   In [this example](https://ulb-darmstadt.github.io/shacl-form/#edit-mode), the code:
 
    ```typescript
    form.setClassInstanceProvider((clazz) => {
@@ -226,17 +252,17 @@ Besides `data-shapes` and `data-shapes-url`, `shacl-form` can enrich the shapes 
    })
    ```
 
-   This returns instances of `http://example.org/Material`, which populate the "Artwork material" dropdown. In a real application, the callback would often call an API or triple store.
+   returns instances of `http://example.org/Material`, which populate the "Artwork material" dropdown. In a real application, the callback would often call an API or triple store.
 
 ### Use of SHACL sh:class
 
-When a property shape has an `sh:class`, `shacl-form` scans all available graphs for matching instances so users can choose from them. `rdfs:subClassOf` is also considered when building the list of class instances.
+When a property shape has an `sh:class`, `shacl-form` scans the shapes, data, and current-values graphs plus any `owl:imports` graphs visible in that shape subtree. Imports declared on sibling subtrees remain isolated. `rdfs:subClassOf` is also considered when building the list of class instances.
 
-`shacl-form` also supports class instance hierarchies modelled with `skos:broader` and/or `skos:narrower`. This is illustrated by the "Subject classification" property in the [example](https://ulb-darmstadt.github.io/shacl-form/#example).
+`shacl-form` also supports class instance hierarchies modelled with `skos:broader` and/or `skos:narrower`. This is illustrated by the "Subject classification" property in the [example](https://ulb-darmstadt.github.io/shacl-form/#edit-mode).
 
 ### SHACL constraints sh:or and sh:xone
 
-`<shacl-form>` supports [sh:or](https://www.w3.org/TR/shacl/#OrConstraintComponent) and [sh:xone](https://www.w3.org/TR/shacl/#XoneConstraintComponent) to let users choose between different options on nodes or properties. The [example shapes graph](https://ulb-darmstadt.github.io/shacl-form/#example) includes:
+`<shacl-form>` supports [sh:or](https://www.w3.org/TR/shacl/#OrConstraintComponent) and [sh:xone](https://www.w3.org/TR/shacl/#XoneConstraintComponent) to let users choose between different options on nodes or properties. The [example shapes graph](https://ulb-darmstadt.github.io/shacl-form/#edit-mode) includes:
 
 ```
 example:Attribution
@@ -257,6 +283,82 @@ When adding a new attribution, `<shacl-form>` renders a dropdown to select Perso
 When binding an existing data graph to the form, the constraint is resolved based on the data value:
 - For RDF literals, an `sh:or` option with a matching `sh:datatype` is chosen
 - For blank nodes or named nodes, the `rdf:type` is matched with a node shape having a corresponding `sh:targetClass` or with a property shape having a corresponding `sh:class`. If there is no `rdf:type` but a `sh:nodeKind` of `sh:IRI`, the node id is used as the value
+
+### RDF lists
+
+`<shacl-form>` supports creating and editing [RDF collections](https://www.w3.org/TR/rdf12-schema/#ch_collectionvocab) when a property with `sh:maxCount 1` points to a recursive list node shape. The outer property may additionally use `sh:class` and a resource-valued `sh:nodeKind` (`sh:IRI`, `sh:BlankNode`, or `sh:BlankNodeOrIRI`). The list shape must contain only one `rdf:first` and one `rdf:rest` property, both with `sh:minCount 1` and `sh:maxCount 1`. The `rdf:rest` property must use `sh:or` to allow either `rdf:nil` or another node with the same list shape.
+
+Directly renderable constraints on `rdf:first` determine the editor used for each list item. The flattened list editor does not apply when `rdf:first` uses `sh:or`, `sh:xone`, or `sh:hasValue`, or when the list node contains additional properties; those shapes retain the standard nested rendering. For example, this shape renders “Discrete values” as a repeatable decimal field:
+
+```turtle
+@prefix ex:  <http://example.org/> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix sh:  <http://www.w3.org/ns/shacl#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+ex:VariableShape
+  a sh:NodeShape ;
+  sh:property [
+    sh:path ex:hasDiscreteValues ;
+    sh:name "Discrete values" ;
+    sh:minCount 1 ;
+    sh:maxCount 1 ;
+    sh:node ex:DecimalListShape
+  ] .
+
+ex:DecimalListShape
+  a sh:NodeShape ;
+  sh:property [
+    sh:path rdf:first ;
+    sh:minCount 1 ;
+    sh:maxCount 1 ;
+    sh:datatype xsd:decimal
+  ] ;
+  sh:property [
+    sh:path rdf:rest ;
+    sh:minCount 1 ;
+    sh:maxCount 1 ;
+    sh:or (
+      [ sh:hasValue rdf:nil ]
+      [ sh:node ex:DecimalListShape ]
+    )
+  ] .
+```
+
+Entering `1.5`, `2.75`, and `4.0` produces an RDF collection such as:
+
+```turtle
+ex:variable ex:hasDiscreteValues ( 1.5 2.75 4.0 ) .
+```
+
+Existing collections using the same structure are flattened into item editors when bound and expanded back into `rdf:first`/`rdf:rest` triples when serialized.
+
+### SHACL alternative paths
+
+`<shacl-form>` supports `sh:alternativePath` lists whose members are predicate IRIs:
+
+```turtle
+sh:property [
+  sh:path [ sh:alternativePath ( schema:name foaf:name ) ] ;
+  sh:name "Name"
+] .
+```
+
+Values using any listed predicate are displayed in the same property and retain
+their original predicates when serialized. When adding a value, the form first
+asks which predicate to use. Predicate-specific plugins are resolved against
+that selected or loaded predicate. Query mode represents the alternatives as a
+single union path without showing the predicate chooser.
+
+An alternative property may be accompanied by one direct-path sibling property
+for each listed predicate. When those siblings do not define independent
+cardinality constraints, they are treated as branch descriptors: only the
+alternative chooser is initially rendered, and the selected sibling supplies
+editor constraints such as `sh:nodeKind`, `sh:datatype`, and its label. Siblings
+with their own cardinality remain independent properties.
+
+Nested sequence, inverse, and repetition paths inside `sh:alternativePath` are
+not currently supported.
 
 ### Linking existing data
 
@@ -280,9 +382,11 @@ The RDF returned by `loadResources(...)` can use any of the [supported formats](
 
 The provider supports both eager loading during initialization and lazy loading when the user opens the link dialog. See [here](https://github.com/ULB-Darmstadt/rdf-store/blob/main/frontend/src/editor.ts#L10) for an example implementation.
 
+For properties with `sh:or` or `sh:xone` node-shape alternatives, first choose the type of node to use. The selected branch then provides separate controls for creating a new node or linking a compatible node. Link candidates combine nodes already rendered elsewhere in the form with resources supplied by `ResourceLinkProvider`.
+
 ### SHACL shape inheritance
 
-SHACL defines two ways of inheriting shapes: [sh:and](https://www.w3.org/TR/shacl/#AndConstraintComponent) and [sh:node](https://www.w3.org/TR/shacl/#NodeConstraintComponent). `<shacl-form>` supports both. In [this example](https://ulb-darmstadt.github.io/shacl-form/#example), node shape `example:ArchitectureModelDataset` extends `example:Dataset` by defining:
+SHACL defines two ways of inheriting shapes: [sh:and](https://www.w3.org/TR/shacl/#AndConstraintComponent) and [sh:node](https://www.w3.org/TR/shacl/#NodeConstraintComponent). `<shacl-form>` supports both. In [this example](https://ulb-darmstadt.github.io/shacl-form/#edit-mode), node shape `example:ArchitectureModelDataset` extends `example:Dataset` by defining:
 
 ```
 example:ArchitectureModelDataset sh:node example:Dataset .
@@ -292,7 +396,7 @@ Properties of inherited shapes are displayed first.
 
 ### Plugins
 
-Plugins can modify rendering and add edit/view functionality for specific RDF datatypes or predicates (or both). For example, the JavaScript on [this page](https://ulb-darmstadt.github.io/shacl-form/#example) includes:
+Plugins can modify rendering and add edit/view functionality for specific RDF datatypes or predicates (or both). For example, the JavaScript on [this page](https://ulb-darmstadt.github.io/shacl-form/#edit-mode) includes:
 
 ```typescript
 import { LeafletPlugin } from '@ulb-darmstadt/shacl-form/plugins/leaflet.js'
@@ -314,7 +418,7 @@ Custom plugins can be built by extending [Plugin](https://github.com/ULB-Darmsta
 
 ### Property grouping and collapsing
 
-Properties can be grouped using [sh:group](https://www.w3.org/TR/shacl/#group) in the shapes graph. [This example](https://ulb-darmstadt.github.io/shacl-form/#example) defines a group "Physical properties" and assigns certain properties to it.
+Properties can be grouped using [sh:group](https://www.w3.org/TR/shacl/#group) in the shapes graph. [This example](https://ulb-darmstadt.github.io/shacl-form/#edit-mode) defines a group "Physical properties" and assigns certain properties to it.
 
 When `data-collapse` is set, `<shacl-form>` creates an accordion-like widget that toggles grouped properties to reduce visual complexity. If the grouped properties should start open, set `data-collapse="open"`.
 

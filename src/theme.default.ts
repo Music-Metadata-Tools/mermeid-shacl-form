@@ -1,15 +1,17 @@
 import { Term } from '@rdfjs/types'
-import { aggregatedMinCount, ShaclPropertyTemplate } from "./property-template"
-import { Editor, InputListEntry, Theme } from "./theme"
-import { PREFIX_SHACL, PREFIX_XSD, SHACL_OBJECT_IRI, XSD_DATATYPE_BOOLEAN } from './constants'
-import { DataFactory, Literal, NamedNode } from 'n3'
-import { Term as N3Term } from 'n3'
+import { aggregatedMinCount, ShaclPropertyTemplate } from './property-template.js'
+import { Editor, InputListEntry, Theme } from './theme.js'
+import { FRACTIONAL_DATATYPES, PREFIX_SHACL, PREFIX_XSD, SHACL_OBJECT_IRI, XSD_DATATYPE_BOOLEAN } from './constants.js'
+import { BlankNode, DataFactory, Literal, NamedNode } from 'n3'
 import { RokitButton, RokitInput, RokitSelect, RokitTextArea } from '@ro-kit/ui-widgets'
-import { findLabel, formatXsdDateTimeValueForInput, formatXsdDateValueForInput } from './util'
+import { arrayBufferToBase64, findLabel, formatXsdDateTimeValueForInput, formatXsdDateValueForInput } from './util.js'
+import { bindEditorTerm, bindEditorTerms, rdfTermId } from './editor.js'
+import { validateLanguageTagInput } from './language-tag.js'
 
 const css = `
 .editor:not([type='checkbox']) { border: 1px solid var(--shacl-border-color, #DDD); }
-.property-instance label { display: inline-flex; word-break: break-word; line-height: 1em; padding-top: 0.15em; padding-right: 1em; flex-shrink: 0; position: relative; }
+.property-instance label { display: inline-flex; align-self: center; word-break: break-word; line-height: 1em; padding-right: 1em; flex-shrink: 0; position: relative; }
+.property-instance:has(> .editor:is(textarea, rokit-textarea)) > label { align-self: flex-start; padding-top: 0.45em; }
 .property-instance:not(:first-child) > label:not(.persistent) { visibility: hidden; max-height: 0; }
 .mode-edit .property-instance label { width: var(--label-width); }
 `
@@ -22,6 +24,7 @@ export class DefaultTheme extends Theme {
     }
 
     createDefaultTemplate(label: string, value: Term | null, required: boolean, editor: Editor, template?: ShaclPropertyTemplate): HTMLElement {
+        const boundTerm = value ?? template?.defaultValue ?? null
         editor.id = `e${this.idCtr++}`
         editor.classList.add('editor')
         editor.setAttribute('part', 'editor')
@@ -45,8 +48,7 @@ export class DefaultTheme extends Theme {
             if (template) {
                 const label = findLabel(template.config.store.getQuads(value, null, null, null), template.config.languages)
                 if (label) {
-                    // replace value by label and set real value as data-link
-                    editor.dataset.value = '<' + value.value + '>'
+                    // Display the label while retaining the RDF term on the editor.
                     value = DataFactory.literal(label)
                 }
             }
@@ -54,8 +56,13 @@ export class DefaultTheme extends Theme {
         if ((template?.hasValue && value) || template?.readonly) {
             editor.disabled = true
         }
-        
-        const defaultValue = value?.value || template?.defaultValue?.value || ''
+
+        let defaultValue = value?.value || template?.defaultValue?.value || ''
+        if (value instanceof BlankNode) {
+            defaultValue = value.id
+        } else if (value instanceof NamedNode && template?.nodeKind?.value === PREFIX_SHACL + 'IRIOrLiteral') {
+            defaultValue = `<${value.value}>`
+        }
         if (template?.datatype?.equals(XSD_DATATYPE_BOOLEAN)) {
             editor.checked = value?.value === 'true' || template?.defaultValue?.value === 'true'
         } else if (editor.type === 'file') {
@@ -65,6 +72,7 @@ export class DefaultTheme extends Theme {
         } else {
             editor.value = defaultValue
         }
+        bindEditorTerm(editor, boundTerm)
 
         const labelElem = document.createElement('label')
         labelElem.htmlFor = editor.id
@@ -96,8 +104,7 @@ export class DefaultTheme extends Theme {
             editor.type = 'datetime-local'
             // this enables seconds in dateTime input
             editor.setAttribute('step', '1')
-        }
-        else {
+        } else {
             editor.type = 'date'
         }
         editor.clearable = true
@@ -116,6 +123,7 @@ export class DefaultTheme extends Theme {
             } else {
                 console.error('unable to parse xsd date literal', value)
             }
+            bindEditorTerm(editor, value)
         }
         return result
     }
@@ -125,8 +133,7 @@ export class DefaultTheme extends Theme {
         if (template.singleLine === false) {
             editor = new RokitTextArea()
             editor.resize = 'auto'
-        }
-        else {
+        } else {
             editor = new RokitInput()
         }
         editor.dense = this.dense
@@ -155,18 +162,25 @@ export class DefaultTheme extends Theme {
             }
         } else {
             langChooser = document.createElement('input')
-            langChooser.maxLength = 5 // e.g. en-US
             langChooser.size = 5
             langChooser.placeholder = 'lang?'
+            const input = langChooser
+            input.addEventListener('input', () => validateLanguageTagInput(input))
         }
         langChooser.title = 'Language of the text'
         langChooser.classList.add('lang-chooser')
         langChooser.setAttribute('part', 'lang-chooser')
         langChooser.slot = 'suffix'
-        // langChooser is required when editor contains text
-        editor.addEventListener('change', () => {
+        // Validate the suffix as well when callers set values programmatically.
+        const syncEditorValidity = editor.syncValidity?.bind(editor)
+        editor.syncValidity = () => {
+            syncEditorValidity?.()
             langChooser.required = editor.value !== ''
-        })
+            if (langChooser instanceof HTMLInputElement) {
+                validateLanguageTagInput(langChooser)
+            }
+        }
+        editor.addEventListener('change', editor.syncValidity)
         // if lang chooser changes, fire a change event on the text input instead. this is for shacl validation handling.
         langChooser.addEventListener('change', (ev) => {
             ev.stopPropagation()
@@ -179,6 +193,7 @@ export class DefaultTheme extends Theme {
             langChooser.value = value.language
         }
         editor.dataset.lang = langChooser.value
+        bindEditorTerm(editor, value ?? template.defaultValue)
         editor.appendChild(langChooser)
         return result
     }
@@ -195,6 +210,7 @@ export class DefaultTheme extends Theme {
         result.querySelector(':scope label')?.classList.remove('required')
         if (value instanceof Literal) {
             editor.checked = value.value === 'true'
+            bindEditorTerm(editor, value)
         }
         return result
     }
@@ -206,9 +222,9 @@ export class DefaultTheme extends Theme {
             if (editor.files?.length) {
                 e.stopPropagation()
                 const reader = new FileReader()
-                reader.readAsDataURL(editor.files[0])
+                reader.readAsArrayBuffer(editor.files[0])
                 reader.onload = () => {
-                    (editor as Editor)['binaryData'] = btoa(reader.result as string)
+                    (editor as Editor)['binaryData'] = arrayBufferToBase64(reader.result as ArrayBuffer)
                     editor.parentElement?.dispatchEvent(new Event('change', { bubbles: true }))
                 }
             } else {
@@ -219,8 +235,31 @@ export class DefaultTheme extends Theme {
     }
 
     createNumberEditor(label: string, value: Term | null, required: boolean, template: ShaclPropertyTemplate): HTMLElement {
-        const editor = new RokitInput()
-        editor.type = 'number'
+        const editor: RokitInput & Editor = new RokitInput()
+        const fractional = FRACTIONAL_DATATYPES.has(template.datatype?.value ?? '')
+        // Native number inputs sanitize their value according to the browser locale.
+        // In comma-based locales this can erase a dotted decimal before we can read it.
+        editor.type = fractional ? 'text' : 'number'
+        if (fractional) {
+            editor.pattern = template.datatype?.value === PREFIX_XSD + 'decimal'
+                ? '[+\\-]?(?:[0-9]+(?:[.,][0-9]*)?|[.,][0-9]+)'
+                : '[+\\-]?(?:[0-9]+(?:[.,][0-9]*)?|[.,][0-9]+)(?:[eE][+\\-]?[0-9]+)?'
+            editor.updateComplete.then(() => {
+                editor.inputElement.inputMode = 'decimal'
+            })
+            const datatypeMessage = 'Value does not have datatype <' + template.datatype?.value + '>'
+            editor.syncValidity = () => {
+                // Only clear or replace the error owned by this number editor.
+                if (editor.validity.customError && editor.validationMessage !== datatypeMessage) {
+                    return
+                }
+                editor.setCustomValidity(
+                    editor.validity.patternMismatch ? datatypeMessage : undefined,
+                    editor.inputElement
+                )
+            }
+            editor.addEventListener('input', editor.syncValidity)
+        }
         editor.clearable = true
         editor.dense = this.dense
         editor.classList.add('pr-0')
@@ -232,7 +271,7 @@ export class DefaultTheme extends Theme {
         if (max !== undefined) {
             editor.max = String(max)
         }
-        if (template.datatype?.value !== PREFIX_XSD + 'integer') {
+        if (!fractional && template.datatype?.value !== PREFIX_XSD + 'integer') {
             editor.step = 'any'
         }
         return this.createDefaultTemplate(label, value, required, editor, template)
@@ -244,6 +283,7 @@ export class DefaultTheme extends Theme {
         editor.dense = this.dense
         const result = this.createDefaultTemplate(label, null, required, editor, template)
         const ul = document.createElement('ul')
+        const terms: Term[] = []
         let isFlatList = true
 
         const appendListEntry = (entry: InputListEntry, parent: HTMLUListElement) => {
@@ -252,10 +292,8 @@ export class DefaultTheme extends Theme {
                 li.dataset.value = entry.value
                 li.innerText = entry.label ? entry.label : entry.value
             } else {
-                li.dataset.value = (entry.value as N3Term).id
-                if (entry.value instanceof NamedNode) {
-                    li.dataset.value = '<' + li.dataset.value + ">"
-                }
+                li.dataset.value = rdfTermId(entry.value)
+                terms.push(entry.value)
                 li.innerText = entry.label ? entry.label : entry.value.value
             }
             parent.appendChild(li)
@@ -277,12 +315,11 @@ export class DefaultTheme extends Theme {
         }
 
         editor.appendChild(ul)
+        bindEditorTerms(editor, terms)
         value = value ?? template?.defaultValue ?? null
         if (value) {
-            editor.value = (value as N3Term).id
-            if (value instanceof NamedNode) {
-                editor.value = '<' + editor.value + ">"
-            }
+            editor.value = rdfTermId(value)
+            bindEditorTerm(editor, value)
         }
         return result
     }
@@ -461,7 +498,7 @@ export class DefaultTheme extends Theme {
     createButton(label: string, primary: boolean): HTMLElement {
         const button = new RokitButton()
         button.dense = this.dense
-        button.innerHTML = label
+        button.textContent = label
         if (primary) {
             button.setAttribute('primary', '')
             button.setAttribute('part', 'button primary')
